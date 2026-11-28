@@ -3,7 +3,9 @@ const test = require('tap').test;
 // Plain Node, no DOM. The stubs below cover everything SVGSkin touches, and the
 // `src` of the fake <img> is the observable: setSVG() assigns it exactly when it
 // starts the deferred materialization, which is the whole question these tests
-// are about.
+// are about. They read the element through `_svgImageElement` -- the `_svgImage`
+// accessor materializes on purpose, so it cannot be used to observe "nothing has
+// started yet".
 
 /** The viewBox loadSvgString() should report for the next setSVG() call. */
 let nextViewBox = {x: 0, y: 0, width: 100, height: 100};
@@ -49,7 +51,12 @@ global.document = {
 // at require time, so they have to be replaced before SVGSkin is loaded.
 const svgRenderer = require('@bilup/scratch-svg-renderer');
 svgRenderer.loadSvgString = () => ({viewBox: {baseVal: nextViewBox}});
-svgRenderer.serializeSvgToString = () => '<svg viewBox="0 0 100 100"/>';
+/** How many times the expensive serialization has run. */
+let serializations = 0;
+svgRenderer.serializeSvgToString = () => {
+    serializations++;
+    return '<svg viewBox="0 0 100 100"/>';
+};
 
 const Drawable = require('../../src/Drawable');
 const RenderWebGL = require('../../src/RenderWebGL');
@@ -111,7 +118,7 @@ test('a costume nobody is showing stays deferred', t => {
 
     skin.setSVG('<svg viewBox="0 0 100 100"/>', [50, 50]);
 
-    t.equal(skin._svgImage.src, '', 'no image load started');
+    t.equal(skin._svgImageElement.src, '', 'no image load started');
     t.equal(skin._pendingSVGStarted, false, 'work is still pending');
     t.equal(renderer.alteredCount, 0, 'nothing was reported as altered');
     t.end();
@@ -130,7 +137,7 @@ test('a costume that is on screen starts loading immediately', t => {
     // and the only thing that made it run again was the WasAltered event of a
     // load that had not started -- so the edit was invisible until the user
     // reselected the sprite.
-    t.notEqual(skin._svgImage.src, '', 'the image load has started');
+    t.notEqual(skin._svgImageElement.src, '', 'the image load has started');
     t.equal(skin._pendingSVGStarted, true, 'the deferred work was taken');
     t.end();
 });
@@ -144,7 +151,55 @@ test('editing a costume that came off screen is deferred again', t => {
 
     skin.setSVG('<svg viewBox="0 0 100 100"/>', [50, 50]);
 
-    t.equal(skin._svgImage.src, '', 'no image load started for a skin nothing shows');
+    t.equal(skin._svgImageElement.src, '', 'no image load started for a skin nothing shows');
+    t.end();
+});
+
+// ---------------------------------------------------------------------------
+// Extension access
+// ---------------------------------------------------------------------------
+
+test('reading _svgImage materializes a deferred costume', t => {
+    const renderer = makeRenderer();
+    const skin = makeSkin(renderer);
+    skin.setSVG('<svg viewBox="0 0 100 100"/>', [50, 50]);
+
+    t.equal(skin._svgImageElement.src, '', 'deferred to begin with');
+
+    const image = skin._svgImage;
+
+    // Regression: extensions that build a CSS cursor out of the current costume
+    // read `skin._svgImage.src`. They used to get '' for every costume that had
+    // not been drawn yet -- hidden sprites, costumes switched to in the same
+    // tick -- which the browser renders as an invisible cursor.
+    t.notEqual(image.src, '', 'the load starts when an extension asks for the image');
+    t.equal(skin._pendingSVGStarted, true, 'the deferred work was taken');
+    t.equal(skin._svgImage, image, 'the accessor always hands back the skin <img>');
+    t.end();
+});
+
+test('reading _svgImage twice only serializes once', t => {
+    const renderer = makeRenderer();
+    const skin = makeSkin(renderer);
+    skin.setSVG('<svg viewBox="0 0 100 100"/>', [50, 50]);
+
+    serializations = 0;
+    const first = skin._svgImage;
+    const second = skin._svgImage;
+
+    t.equal(first, second, 'the same <img> comes back every time');
+    t.equal(serializations, 1, 'the cost is paid once per setSVG(), not once per read');
+    t.end();
+});
+
+test('reading _svgImage before setSVG is harmless', t => {
+    const renderer = makeRenderer();
+    const skin = makeSkin(renderer);
+
+    const image = skin._svgImage;
+
+    t.equal(image.src, '', 'there is nothing to materialize');
+    t.equal(skin._pendingSVGStarted, false, 'no work was started');
     t.end();
 });
 
@@ -160,7 +215,7 @@ test('emptying a costume drops the pixels of its previous version', t => {
 
     // Materialize the costume at its real size, then empty it.
     skin.setSVG('<svg viewBox="0 0 100 100"/>', [50, 50]);
-    const image = skin._svgImage;
+    const image = skin._svgImageElement;
     image.onload();
 
     t.equal(skin._svgImageLoaded, true, 'the first version loaded');
