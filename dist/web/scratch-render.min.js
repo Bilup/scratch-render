@@ -23895,10 +23895,15 @@ var SVGSkin = function (_Skin) {
     function SVGSkin(id, renderer) {
         _classCallCheck(this, SVGSkin);
 
-        /** @type {HTMLImageElement} */
+        /**
+         * The <img> this skin loads its serialized SVG into. Internal code uses
+         * this field directly -- reading the `_svgImage` accessor below starts the
+         * deferred work, which is exactly what the deferral exists to avoid.
+         * @type {HTMLImageElement}
+         */
         var _this = _possibleConstructorReturn(this, (SVGSkin.__proto__ || Object.getPrototypeOf(SVGSkin)).call(this, id, renderer));
 
-        _this._svgImage = document.createElement('img');
+        _this._svgImageElement = document.createElement('img');
 
         /** @type {boolean} */
         _this._svgImageLoaded = false;
@@ -23943,12 +23948,31 @@ var SVGSkin = function (_Skin) {
     }
 
     /**
-     * Dispose of this object. Do not use it after calling this method.
+     * The <img> holding this skin's serialized SVG, materialized on demand.
+     *
+     * setSVG() normally defers the expensive half of its work -- serializing the
+     * SVG with its fonts inlined, and starting the image load -- until the skin is
+     * first drawn, so `src` is empty for every costume nothing is showing. Code
+     * outside this class cannot know about that deferral: the Mouse Cursor
+     * extension, for example, reads `skin._svgImage.src` to turn the current
+     * costume into a CSS cursor, and an empty `src` becomes an invisible cursor
+     * for every costume that has not been drawn yet -- hidden sprites, and
+     * costumes switched to in the same tick.
+     *
+     * Reading this accessor therefore materializes the pending SVG first. The
+     * work is still paid at most once per setSVG(), just by whoever asks first:
+     * the renderer's first draw, or an extension looking at the skin.
+     * @type {HTMLImageElement}
      */
 
 
     _createClass(SVGSkin, [{
         key: 'dispose',
+
+
+        /**
+         * Dispose of this object. Do not use it after calling this method.
+         */
         value: function dispose() {
             // Drop any deferred work; this skin is not going to be drawn again.
             this._pendingSVG = null;
@@ -24015,10 +24039,10 @@ var SVGSkin = function (_Skin) {
             // pre-scaling; e.g. if an image has a width of 0.4 and is being rendered at 3x scale, the canvas will have
             // a width of 1, but the image's width will be rounded down to 0 on some browsers (Firefox) prior to being
             // drawn at that scale, resulting in an IndexSizeError if we attempt to draw it.
-            this._svgImage.naturalWidth <= 0 || this._svgImage.naturalHeight <= 0) return _get(SVGSkin.prototype.__proto__ || Object.getPrototypeOf(SVGSkin.prototype), 'getTexture', this).call(this);
+            this._svgImageElement.naturalWidth <= 0 || this._svgImageElement.naturalHeight <= 0) return _get(SVGSkin.prototype.__proto__ || Object.getPrototypeOf(SVGSkin.prototype), 'getTexture', this).call(this);
             this._context.clearRect(0, 0, this._canvas.width, this._canvas.height);
             this._context.setTransform(scale, 0, 0, scale, 0, 0);
-            this._context.drawImage(this._svgImage, 0, 0);
+            this._context.drawImage(this._svgImageElement, 0, 0);
 
             // TW: Reading image data from <canvas> is very slow and causes animations to stutter,
             // so we just use the canvas directly instead.
@@ -24149,7 +24173,7 @@ var SVGSkin = function (_Skin) {
 
             // Discard the handler of any load already in progress, which cancels the
             // effect of that load -- the same thing the reassignment below used to do.
-            this._svgImage.onload = null;
+            this._svgImageElement.onload = null;
             this._pendingSVG = { svgTag: svgTag, x: x, y: y, width: width, height: height, rotationCenter: rotationCenter };
             this._pendingSVGStarted = false;
 
@@ -24203,7 +24227,7 @@ var SVGSkin = function (_Skin) {
             this._pendingSVG.svgTag = null;
 
             // If there is another load already in progress, replace the old onload to effectively cancel the old load
-            this._svgImage.onload = function () {
+            this._svgImageElement.onload = function () {
                 if (width === 0 || height === 0) {
                     // An emptied costume. The MIPs from its previous, non-empty
                     // version are still here and getTexture() prefers them over
@@ -24245,7 +24269,13 @@ var SVGSkin = function (_Skin) {
                 _this3.emitWasAltered();
             };
 
-            this._svgImage.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgText);
+            this._svgImageElement.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgText);
+        }
+    }, {
+        key: '_svgImage',
+        get: function get() {
+            this._materializeSVG();
+            return this._svgImageElement;
         }
     }, {
         key: 'size',
