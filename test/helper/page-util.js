@@ -14,7 +14,11 @@ window.waitForSVGSkinLoad = renderer => new Promise(resolve => {
         for (const skin of renderer._allSkins) {
             if (skin.constructor.name !== 'SVGSkin') continue;
             numSVGSkins++;
-            if (skin._svgImage.complete) numLoadedSVGSkins++;
+            // `_svgImageElement` rather than the `_svgImage` accessor: the
+            // accessor materializes a deferred skin just by being read, and an
+            // <img> that was never given a src already reports complete, so
+            // deferred costumes are (correctly) counted as loaded here.
+            if (skin._svgImageElement.complete) numLoadedSVGSkins++;
         }
 
         if (numSVGSkins === numLoadedSVGSkins) {

@@ -42,8 +42,13 @@ class SVGSkin extends Skin {
     constructor (id, renderer) {
         super(id, renderer);
 
-        /** @type {HTMLImageElement} */
-        this._svgImage = document.createElement('img');
+        /**
+         * The <img> this skin loads its serialized SVG into. Internal code uses
+         * this field directly -- reading the `_svgImage` accessor below starts the
+         * deferred work, which is exactly what the deferral exists to avoid.
+         * @type {HTMLImageElement}
+         */
+        this._svgImageElement = document.createElement('img');
 
         /** @type {boolean} */
         this._svgImageLoaded = false;
@@ -84,6 +89,28 @@ class SVGSkin extends Skin {
          * @type {boolean}
          */
         this._pendingSVGStarted = false;
+    }
+
+    /**
+     * The <img> holding this skin's serialized SVG, materialized on demand.
+     *
+     * setSVG() normally defers the expensive half of its work -- serializing the
+     * SVG with its fonts inlined, and starting the image load -- until the skin is
+     * first drawn, so `src` is empty for every costume nothing is showing. Code
+     * outside this class cannot know about that deferral: the Mouse Cursor
+     * extension, for example, reads `skin._svgImage.src` to turn the current
+     * costume into a CSS cursor, and an empty `src` becomes an invisible cursor
+     * for every costume that has not been drawn yet -- hidden sprites, and
+     * costumes switched to in the same tick.
+     *
+     * Reading this accessor therefore materializes the pending SVG first. The
+     * work is still paid at most once per setSVG(), just by whoever asks first:
+     * the renderer's first draw, or an extension looking at the skin.
+     * @type {HTMLImageElement}
+     */
+    get _svgImage () {
+        this._materializeSVG();
+        return this._svgImageElement;
     }
 
     /**
@@ -158,12 +185,12 @@ class SVGSkin extends Skin {
             // pre-scaling; e.g. if an image has a width of 0.4 and is being rendered at 3x scale, the canvas will have
             // a width of 1, but the image's width will be rounded down to 0 on some browsers (Firefox) prior to being
             // drawn at that scale, resulting in an IndexSizeError if we attempt to draw it.
-            this._svgImage.naturalWidth <= 0 ||
-            this._svgImage.naturalHeight <= 0
+            this._svgImageElement.naturalWidth <= 0 ||
+            this._svgImageElement.naturalHeight <= 0
         ) return super.getTexture();
         this._context.clearRect(0, 0, this._canvas.width, this._canvas.height);
         this._context.setTransform(scale, 0, 0, scale, 0, 0);
-        this._context.drawImage(this._svgImage, 0, 0);
+        this._context.drawImage(this._svgImageElement, 0, 0);
 
         // TW: Reading image data from <canvas> is very slow and causes animations to stutter,
         // so we just use the canvas directly instead.
@@ -273,7 +300,7 @@ class SVGSkin extends Skin {
 
         // Discard the handler of any load already in progress, which cancels the
         // effect of that load -- the same thing the reassignment below used to do.
-        this._svgImage.onload = null;
+        this._svgImageElement.onload = null;
         this._pendingSVG = {svgTag, x, y, width, height, rotationCenter};
         this._pendingSVGStarted = false;
 
@@ -315,7 +342,7 @@ class SVGSkin extends Skin {
         this._pendingSVG.svgTag = null;
 
         // If there is another load already in progress, replace the old onload to effectively cancel the old load
-        this._svgImage.onload = () => {
+        this._svgImageElement.onload = () => {
             if (width === 0 || height === 0) {
                 // An emptied costume. The MIPs from its previous, non-empty
                 // version are still here and getTexture() prefers them over
@@ -358,7 +385,7 @@ class SVGSkin extends Skin {
             this.emitWasAltered();
         };
 
-        this._svgImage.src = `data:image/svg+xml;utf8,${encodeURIComponent(svgText)}`;
+        this._svgImageElement.src = `data:image/svg+xml;utf8,${encodeURIComponent(svgText)}`;
     }
 
 }
