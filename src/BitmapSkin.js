@@ -1,6 +1,7 @@
 const twgl = require('twgl.js');
 
 const Skin = require('./Skin');
+const log = require('./util/log');
 
 class BitmapSkin extends Skin {
     /**
@@ -142,23 +143,43 @@ class BitmapSkin extends Skin {
         const width = Math.max(1, Math.round(sourceSize[0] * ratio));
         const height = Math.max(1, Math.round(sourceSize[1] * ratio));
 
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        // Ours, and never handed to the VM's canvas pool: tells the branch below
-        // that it may upload the canvas directly instead of copying it into an
-        // ImageData first, and keeps the silhouette's lazy read valid.
-        canvas.reusable = false;
-        const context = canvas.getContext('2d');
-        context.imageSmoothingEnabled = true;
-        if ('imageSmoothingQuality' in context) {
-            context.imageSmoothingQuality = 'high';
+        try {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            // Ours, and never handed to the VM's canvas pool: tells the branch below
+            // that it may upload the canvas directly instead of copying it into an
+            // ImageData first, and keeps the silhouette's lazy read valid.
+            canvas.reusable = false;
+            const context = canvas.getContext('2d');
+            context.imageSmoothingEnabled = true;
+            if ('imageSmoothingQuality' in context) {
+                context.imageSmoothingQuality = 'high';
+            }
+
+            if (bitmapData instanceof ImageData) {
+                // drawImage() rejects ImageData outright, so it has to be staged on a
+                // canvas first. This is the pen layer and video sensing: both are
+                // stage-sized in practice, so the ceiling normally never applies to
+                // them -- but the moment somebody lowers the ceiling (which is exactly
+                // what a low-memory mode does) this path starts running, and a throw
+                // here would take costume loading down with it.
+                const staging = document.createElement('canvas');
+                staging.width = sourceSize[0];
+                staging.height = sourceSize[1];
+                staging.getContext('2d').putImageData(bitmapData, 0, 0);
+                context.drawImage(staging, 0, 0, width, height);
+            } else {
+                context.drawImage(bitmapData, 0, 0, width, height);
+            }
+            return {data: canvas, scaled: true};
+        } catch (err) {
+            // Unknown source type: uploading the original is worse for memory but far
+            // better than failing the whole costume load, and the texture upload will
+            // report the real problem if the source really is unusable.
+            log.warn(`Could not downscale bitmap: ${err}`);
+            return {data: bitmapData, scaled: false};
         }
-        // drawImage accepts every type in the signature except ImageData, and an
-        // ImageData source only appears for a VM-reused canvas, where the canvas
-        // itself is still available -- callers pass the canvas, not its pixels.
-        context.drawImage(bitmapData, 0, 0, width, height);
-        return {data: canvas, scaled: true};
     }
 
     /**

@@ -1,3 +1,4 @@
+/* global ImageData */
 const test = require('tap').test;
 
 // The unit tests run in plain Node, so there is no canvas. The fake below
@@ -7,7 +8,15 @@ const drawCalls = [];
 const makeContext = () => ({
     imageSmoothingEnabled: false,
     imageSmoothingQuality: 'low',
-    drawImage: (...args) => drawCalls.push(args),
+    drawImage: (source, ...args) => {
+        // Browsers reject ImageData here, and the point of these tests is that the
+        // production code never hands it one. A permissive fake would let a real
+        // crash slip through.
+        if (typeof ImageData !== 'undefined' && source instanceof ImageData) {
+            throw new TypeError('drawImage: ImageData is not a valid image source');
+        }
+        drawCalls.push([source, ...args]);
+    },
     putImageData: () => {},
     getImageData: (x, y, width, height) => ({
         width,
@@ -155,6 +164,35 @@ test('a skin within the ceiling keeps its existing behaviour', t => {
     t.end();
 });
 
+test('an ImageData over the ceiling is downscaled instead of throwing', t => {
+    // Pen stamps and video sensing reach createBitmapSkin() with ImageData, and
+    // drawImage() refuses ImageData. Nothing exceeds the default 2048 ceiling
+    // today because both are stage-sized, but a low-memory mode lowers that
+    // ceiling -- and then a throw here would fail costume loading outright.
+    const bitmap = new ImageData(2100, 1050);
+    drawCalls.length = 0;
+
+    const result = BitmapSkin._clampBitmapSize(bitmap, 2048);
+
+    t.equal(result.scaled, true, 'clamped rather than rejected');
+    t.equal(result.data.width, 2048, 'longest edge clamped');
+    t.equal(result.data.height, 1024, 'aspect ratio preserved');
+    t.equal(drawCalls.length, 1, 'staged through a canvas, drawn once');
+    t.end();
+});
+
+test('an ImageData under the ceiling is left alone', t => {
+    const bitmap = new ImageData(480, 360);
+    drawCalls.length = 0;
+
+    const result = BitmapSkin._clampBitmapSize(bitmap, 2048);
+
+    t.equal(result.data, bitmap, 'no copy made');
+    t.equal(result.scaled, false);
+    t.equal(drawCalls.length, 0);
+    t.end();
+});
+
 // ---------------------------------------------------------------------------
 // Silhouette ceiling
 // ---------------------------------------------------------------------------
@@ -207,7 +245,7 @@ test('destroySkin tolerates a skin that is already gone', t => {
     t.end();
 });
 
-test('destroyDrawable releases a skin no other drawable uses', t => {
+test('destroyDrawable keeps the skin: it belongs to the costume, not the drawable', t => {
     const renderer = makeRendererStub();
     const skin = new Skin(7, renderer);
     renderer._allSkins = {7: skin};
@@ -218,7 +256,11 @@ test('destroyDrawable releases a skin no other drawable uses', t => {
 
     renderer.destroyDrawable(0, 'group0');
 
-    t.notOk(renderer._allSkins[7], 'the texture and silhouette are handed back');
+    // Releasing on refcount zero is the "clones lose their costume on the second
+    // run" bug: the clone is gone, so the count hits zero, but `costume.skinId`
+    // still names this skin and skin ids are never reused. Reclamation happens in
+    // releaseUnattachedSkins() instead, once per project load.
+    t.ok(renderer._allSkins[7], 'the costume keeps its skin');
     t.end();
 });
 
