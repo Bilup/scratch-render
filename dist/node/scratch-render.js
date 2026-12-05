@@ -632,6 +632,7 @@ function _inherits(subClass, superClass) { if (typeof superClass !== "function" 
 var twgl = __webpack_require__(/*! twgl.js */ "twgl.js");
 
 var Skin = __webpack_require__(/*! ./Skin */ "./src/Skin.js");
+var log = __webpack_require__(/*! ./util/log */ "./src/util/log.js");
 
 var BitmapSkin = function (_Skin) {
     _inherits(BitmapSkin, _Skin);
@@ -794,23 +795,43 @@ var BitmapSkin = function (_Skin) {
             var width = Math.max(1, Math.round(sourceSize[0] * ratio));
             var height = Math.max(1, Math.round(sourceSize[1] * ratio));
 
-            var canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            // Ours, and never handed to the VM's canvas pool: tells the branch below
-            // that it may upload the canvas directly instead of copying it into an
-            // ImageData first, and keeps the silhouette's lazy read valid.
-            canvas.reusable = false;
-            var context = canvas.getContext('2d');
-            context.imageSmoothingEnabled = true;
-            if ('imageSmoothingQuality' in context) {
-                context.imageSmoothingQuality = 'high';
+            try {
+                var canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                // Ours, and never handed to the VM's canvas pool: tells the branch below
+                // that it may upload the canvas directly instead of copying it into an
+                // ImageData first, and keeps the silhouette's lazy read valid.
+                canvas.reusable = false;
+                var context = canvas.getContext('2d');
+                context.imageSmoothingEnabled = true;
+                if ('imageSmoothingQuality' in context) {
+                    context.imageSmoothingQuality = 'high';
+                }
+
+                if (bitmapData instanceof ImageData) {
+                    // drawImage() rejects ImageData outright, so it has to be staged on a
+                    // canvas first. This is the pen layer and video sensing: both are
+                    // stage-sized in practice, so the ceiling normally never applies to
+                    // them -- but the moment somebody lowers the ceiling (which is exactly
+                    // what a low-memory mode does) this path starts running, and a throw
+                    // here would take costume loading down with it.
+                    var staging = document.createElement('canvas');
+                    staging.width = sourceSize[0];
+                    staging.height = sourceSize[1];
+                    staging.getContext('2d').putImageData(bitmapData, 0, 0);
+                    context.drawImage(staging, 0, 0, width, height);
+                } else {
+                    context.drawImage(bitmapData, 0, 0, width, height);
+                }
+                return { data: canvas, scaled: true };
+            } catch (err) {
+                // Unknown source type: uploading the original is worse for memory but far
+                // better than failing the whole costume load, and the texture upload will
+                // report the real problem if the source really is unusable.
+                log.warn('Could not downscale bitmap: ' + err);
+                return { data: bitmapData, scaled: false };
             }
-            // drawImage accepts every type in the signature except ImageData, and an
-            // ImageData source only appears for a VM-reused canvas, where the canvas
-            // itself is still available -- callers pass the canvas, not its pixels.
-            context.drawImage(bitmapData, 0, 0, width, height);
-            return { data: canvas, scaled: true };
         }
 
         /**
